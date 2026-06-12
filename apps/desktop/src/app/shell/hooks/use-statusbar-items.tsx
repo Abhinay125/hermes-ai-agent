@@ -422,8 +422,12 @@ export function useStatusbarItems({
           <span className="inline-flex min-w-0 items-center gap-0.5">
             <span className="truncate">
               {formatModelStatusLabel(currentModel, {
+                fastLabel: t.shell.modelMenu.fast,
                 fastMode: currentFastMode,
-                reasoningEffort: currentReasoningEffort
+                mediumLabel: t.shell.modelMenu.medium,
+                noModelLabel: copy.noModel,
+                reasoningEffort: currentReasoningEffort,
+                reasoningLabels: copy.reasoningShort
               })}
             </span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
@@ -472,6 +476,8 @@ export function useStatusbarItems({
       modelMenuContent,
       sessionStartedAt,
       showYoloToggle,
+      t.shell.modelMenu.fast,
+      t.shell.modelMenu.medium,
       terminalTakeover,
       toggleYolo,
       turnStartedAt,
