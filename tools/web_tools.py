@@ -238,7 +238,7 @@ def _get_capability_backend(capability: str) -> str:
 
     Reads ``web.{capability}_backend`` from config. Any explicit value is
     honored **regardless of availability** — including unrecognized typos like
-    ``parrallel`` — so the dispatcher surfaces that backend's own setup/config
+    ``parallel`` — so the dispatcher surfaces that backend's own setup/config
     error rather than silently rerouting to the keyless Parallel default (which
     would send user queries to a different provider and hide the
     misconfiguration). This matches ``web_search_registry``'s "explicit config

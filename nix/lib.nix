@@ -189,7 +189,7 @@ in
       # at the offending line of the nix file (and the lockfile) at the exact
       # commit that was checked. LINK_SHA should be set by the workflow to the
       # PR head SHA; falls back to GITHUB_SHA (which on pull_request is the
-      # test-merge commit, still browseable).
+      # test-merge commit, still browsable).
       LINK_SERVER="''${GITHUB_SERVER_URL:-https://github.com}"
       LINK_REPO="''${GITHUB_REPOSITORY:-}"
       LINK_SHA="''${LINK_SHA:-''${GITHUB_SHA:-}}"

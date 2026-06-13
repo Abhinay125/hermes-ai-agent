@@ -239,7 +239,7 @@ def _iter_mcp_messages(text: str):
 
     Handles ``application/json`` (a single object) and ``text/event-stream``
     (SSE: events separated by blank lines; an event's one-or-more ``data:``
-    lines concatenate into a single JSON payload). Unparseable chunks and
+    lines concatenate into a single JSON payload). Unparsable chunks and
     non-``data`` SSE fields (``event:``/``id:``/comments) are skipped.
     """
     def _emit(payload):

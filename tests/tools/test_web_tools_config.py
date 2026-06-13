@@ -645,8 +645,8 @@ class TestCheckWebApiKey:
         rather than silently falling through to keyless Parallel."""
         from tools.web_tools import _get_extract_backend, check_web_api_key
         with patch("tools.web_tools._load_web_config",
-                   return_value={"extract_backend": "parrallel"}):
-            assert _get_extract_backend() == "parrallel"   # not "parallel"
+                   return_value={"extract_backend": "parallel"}):
+            assert _get_extract_backend() == "parallel"   # not "parallel"
             assert check_web_api_key() is False            # unknown → unusable
 
     def test_keyless_parallel_unusable_when_provider_disabled(self):

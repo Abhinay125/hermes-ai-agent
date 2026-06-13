@@ -219,7 +219,7 @@ def _is_legacy_gateway_run_request(argv: Sequence[str]) -> bool:
 
 def _read_prior_state(profile_dir: Path) -> str | None:
     """Read gateway_state.json's ``gateway_state`` field, or None if
-    missing or unparseable. Unparseable counts as "no prior state" so
+    missing or unparsable. Unparsable counts as "no prior state" so
     we don't bork the whole reconciliation on a corrupt file."""
     state_file = profile_dir / "gateway_state.json"
     if not state_file.exists():
