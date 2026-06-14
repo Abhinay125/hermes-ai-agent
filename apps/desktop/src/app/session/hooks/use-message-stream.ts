@@ -33,6 +33,7 @@ import { $gateway } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
+import { $processNotificationsMode, processCompletionToast } from '@/store/process-notifications'
 import { clearAllPrompts, setApprovalRequest, setSecretRequest, setSudoRequest } from '@/store/prompts'
 import {
   setCurrentBranch,
@@ -1071,10 +1072,23 @@ export function useMessageStream({
         if (sessionId && payload?.kind === 'compacting') {
           setSessionCompacting(sessionId, true)
           compactedTurnRef.current.add(sessionId)
-        } else if (sessionId && payload?.kind === 'process') {
+        } else if (payload?.kind === 'process') {
           // The gateway's notification poller announces background process
-          // completions / watch matches here — re-sync the status stack.
-          void refreshBackgroundProcesses(sessionId)
+          // completions / watch matches here — re-sync the status stack. The
+          // poller also chains an agent turn that surfaces the text in-chat;
+          // the native toast covers the hands-off case (#44201) — window
+          // hidden, or the process belongs to a chat the user isn't looking
+          // at. Gated by the same config the messaging gateways honor:
+          // display.background_process_notifications.
+          if (sessionId) {
+            void refreshBackgroundProcesses(sessionId)
+          }
+
+          const toast = processCompletionToast(payload, $processNotificationsMode.get())
+
+          if (toast && (document.hidden || sessionId !== activeSessionIdRef.current)) {
+            void window.hermesDesktop?.notify(toast)
+          }
         }
       } else if (event.type === 'error') {
         const errorMessage = payload?.message || 'Hermes reported an error'

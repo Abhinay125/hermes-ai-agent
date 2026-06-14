@@ -271,3 +271,25 @@ def test_hosted_policy_locks_to_opt_data(monkeypatch):
 
     assert str(policy.locked_root) == "/opt/data"
     assert policy.can_change_path is False
+
+
+def _remote_request():
+    return SimpleNamespace(
+        app=web_server.app,
+        client=SimpleNamespace(host="192.168.1.50"),
+        url=SimpleNamespace(hostname="192.168.1.10"),
+    )
+
+
+def test_hosted_policy_locks_remote_requests_to_opt_data(monkeypatch):
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    monkeypatch.setenv("HERMES_HOME", "/opt/data")
+    client, prev_auth_required, prev_bound_host = _client_with_app_state()
+    try:
+        policy = web_server._managed_files_policy(_remote_request(), create_root=False)
+    finally:
+        _restore_app_state(prev_auth_required, prev_bound_host)
+        client.close()
+
+    assert str(policy.locked_root) == "/opt/data"
+    assert policy.can_change_path is False
