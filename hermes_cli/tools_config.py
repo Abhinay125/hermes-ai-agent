@@ -1053,16 +1053,25 @@ def _run_post_setup(post_setup_key: str):
         # already have an app, it skips the wizard and just does OAuth.
         from types import SimpleNamespace
         try:
-            from hermes_cli.auth import login_spotify_command
+            from hermes_cli.auth import (
+                login_spotify_command,
+                get_provider_auth_state,
+                _is_remote_session,
+            )
         except Exception as exc:
             _print_warning(f"    Could not load Spotify auth: {exc}")
             _print_info("    Run manually: hermes auth spotify")
+            return
+        # Skip the OAuth flow if valid credentials already exist.
+        if get_provider_auth_state("spotify"):
+            _print_success("    Spotify already authenticated")
             return
         _print_info("    Starting Spotify login...")
         try:
             login_spotify_command(SimpleNamespace(
                 client_id=None, redirect_uri=None, scope=None,
                 no_browser=False, timeout=None,
+                manual_paste=_is_remote_session(),
             ))
             _print_success("    Spotify authenticated")
         except SystemExit as exc:

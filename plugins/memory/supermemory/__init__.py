@@ -32,6 +32,7 @@ _DEFAULT_API_TIMEOUT = 5.0
 _MIN_CAPTURE_LENGTH = 10
 _MAX_ENTITY_CONTEXT_LENGTH = 1500
 _CONVERSATIONS_URL = "https://api.supermemory.ai/v4/conversations"
+_CONVERSATIONS_PATH = "/v4/conversations"
 _TRIVIAL_RE = re.compile(
     r"^(ok|okay|thanks|thank you|got it|sure|yes|no|yep|nope|k|ty|thx|np)\.?$",
     re.IGNORECASE,
@@ -262,19 +263,24 @@ def _is_trivial_message(text: str) -> bool:
 
 
 class _SupermemoryClient:
-    def __init__(self, api_key: str, timeout: float, container_tag: str, search_mode: str = "hybrid"):
+    def __init__(self, api_key: str, timeout: float, container_tag: str, search_mode: str = "hybrid",
+                 base_url: str = ""):
         from supermemory import Supermemory
 
         self._api_key = api_key
         self._container_tag = container_tag
         self._search_mode = search_mode if search_mode in _VALID_SEARCH_MODES else _DEFAULT_SEARCH_MODE
         self._timeout = timeout
-        self._client = Supermemory(
-            api_key=api_key,
-            timeout=timeout,
-            max_retries=0,
-            default_headers={"x-sm-source": "hermes"},
-        )
+        self._base_url = (base_url or _DEFAULT_BASE_URL).rstrip("/")
+        kwargs: dict = {
+            "api_key": api_key,
+            "timeout": timeout,
+            "max_retries": 0,
+            "default_headers": {"x-sm-source": "hermes"},
+        }
+        if self._base_url != _DEFAULT_BASE_URL:
+            kwargs["base_url"] = self._base_url
+        self._client = Supermemory(**kwargs)
 
     def _merge_metadata(self, metadata: Optional[dict]) -> dict:
         # sm_source routes Hermes writes into the "Hermes" Space in the Supermemory
@@ -374,7 +380,7 @@ class _SupermemoryClient:
             payload["metadata"] = self._merge_metadata(metadata)
 
         req = urllib.request.Request(
-            _CONVERSATIONS_URL,
+            f"{self._base_url}{_CONVERSATIONS_PATH}",
             data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Authorization": f"Bearer {self._api_key}",
@@ -474,7 +480,9 @@ class SupermemoryMemoryProvider(MemoryProvider):
 
     def is_available(self) -> bool:
         api_key = os.environ.get("SUPERMEMORY_API_KEY", "")
-        if not api_key:
+        base_url = os.environ.get("SUPERMEMORY_BASE_URL", "")
+        # Local installs set SUPERMEMORY_BASE_URL; cloud installs need an API key.
+        if not api_key and not base_url:
             return False
         try:
             __import__("supermemory")
@@ -530,15 +538,18 @@ class SupermemoryMemoryProvider(MemoryProvider):
 
         agent_context = kwargs.get("agent_context", "")
         self._write_enabled = agent_context not in {"cron", "flush", "subagent"}
-        self._active = bool(self._api_key)
+        self._base_url = os.environ.get("SUPERMEMORY_BASE_URL", "").strip().rstrip("/")
+        # Local installs provide auth via auth-secret key; cloud installs via API key.
+        self._active = bool(self._api_key or self._base_url)
         self._client = None
         if self._active:
             try:
                 self._client = _SupermemoryClient(
-                    api_key=self._api_key,
+                    api_key=self._api_key or "local",
                     timeout=self._api_timeout,
                     container_tag=self._container_tag,
                     search_mode=self._search_mode,
+                    base_url=self._base_url,
                 )
             except Exception:
                 logger.warning("Supermemory initialization failed", exc_info=True)
