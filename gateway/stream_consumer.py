@@ -1528,11 +1528,16 @@ class GatewayStreamConsumer:
             else:
                 # First message — send new, threaded to the original user message
                 # so it lands in the correct topic/thread.
+                send_metadata = dict(self.metadata or {})
+                if finalize:
+                    send_metadata.pop("expect_edits", None)
+                else:
+                    send_metadata["expect_edits"] = True
                 result = await self.adapter.send(
                     chat_id=self.chat_id,
                     content=text,
                     reply_to=self._initial_reply_to_id,
-                    metadata={**(self.metadata or {}), "expect_edits": True},
+                    metadata=send_metadata,
                 )
                 if result.success:
                     if result.message_id:
