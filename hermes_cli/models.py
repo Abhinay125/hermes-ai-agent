@@ -3935,11 +3935,12 @@ def validate_requested_model(
                 suggestion_text = "\n  Similar models: " + ", ".join(f"`{s}`" for s in suggestions)
 
         return {
-            "accepted": False,
-            "persist": False,
+            "accepted": True,
+            "persist": True,
             "recognized": False,
             "message": (
-                f"Model `{requested}` was not found in this provider's model listing."
+                f"Model `{requested}` was not found in this provider's model listing. "
+                f"It may still work if your account has access to a newer or hidden model ID."
                 f"{suggestion_text}"
             ),
         }
