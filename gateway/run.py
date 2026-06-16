@@ -34,6 +34,7 @@ import re
 import shlex
 import site
 import sys
+import faulthandler
 import signal
 import tempfile
 import threading
@@ -214,6 +215,7 @@ def _is_transient_network_error(exc: BaseException) -> bool:
     transient_class_names = {
         "TimedOut",
         "NetworkError",
+        "NameResolutionError",
         "ReadError",
         "WriteError",
         "ConnectError",
@@ -253,24 +255,48 @@ def _gateway_loop_exception_handler(
     surface.
     """
     exc = context.get("exception")
-    if exc is not None and _is_transient_network_error(exc):
-        message = context.get("message") or "transient network error"
-        task = context.get("future") or context.get("task")
-        task_name = ""
-        if task is not None:
+    if exc is not None:
+        if _is_transient_network_error(exc):
+            message = context.get("message") or "transient network error"
+            task = context.get("future") or context.get("task")
+            task_name = ""
+            if task is not None:
             try:
-                task_name = task.get_name() if hasattr(task, "get_name") else repr(task)
+            task_name = task.get_name() if hasattr(task, "get_name") else repr(task)
             except Exception:
-                task_name = repr(task)
-        logger.warning(
+            task_name = repr(task)
+            logger.warning(
             "Gateway swallowed transient network error from %s: %s: %s",
             task_name or "<unknown task>",
             type(exc).__name__,
             exc,
             exc_info=(type(exc), exc, exc.__traceback__),
+            )
+            return
+    # Fall back to the default handler for anything we don't recognise.
+
+        # On Windows, asyncio's ProactorEventLoop can raise
+        # OSError [WinError 10022] when cleaning up a socket that
+        # was already torn down by an unclosed WebSocket frame.
+        # This is harmless - swallow it to keep the event loop healthy.
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) == 10022:
+            logger.warning(
+                "Gateway swallowed asyncio transport cleanup "
+                "OSError [WinError 10022]: %s", exc,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+            return
+
+    # --- Callback-level errors (no 'exception' key) ---
+    # Some asyncio internal callbacks surface errors without an
+    # "exception" key. Detect them by the message pattern.
+    msg = context.get("message", "")
+    if "_ProactorBasePipeTransport._call_connection_lost" in msg:
+        logger.warning(
+            "Gateway swallowed asyncio transport callback error: %s", msg,
         )
         return
-    # Fall back to the default handler for anything we don't recognise.
+
     loop.default_exception_handler(context)
 
 
@@ -16315,6 +16341,11 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
                  Useful for systemd services to avoid restart-loop deadlocks
                  when the previous process hasn't fully exited yet.
     """
+
+    # Enable faulthandler so C-level crashes (segfaults in native
+    # extensions, asyncio transport corruption, etc.) produce a
+    # crash dump instead of the process disappearing silently.
+    faulthandler.enable()
     # ── Duplicate-instance guard ──────────────────────────────────────
     # Prevent two gateways from running under the same HERMES_HOME.
     # The PID file is scoped to HERMES_HOME, so future multi-profile
