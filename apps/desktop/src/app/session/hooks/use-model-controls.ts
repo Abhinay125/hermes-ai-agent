@@ -41,14 +41,15 @@ export function useModelControls({ activeSessionId, queryClient, requestGateway 
     [activeSessionId, queryClient]
   )
 
-  const refreshCurrentModel = useCallback(async () => {
+  const refreshCurrentModel = useCallback(async (force = false) => {
     try {
       const result = await getGlobalModelInfo()
 
       // A resumed/live session owns the footer model state. Global config
-      // refreshes (gateway boot, profile swap, settings save) must not clobber
-      // the active chat's runtime model/provider in the status bar.
-      if ($activeSessionId.get()) {
+      // refreshes (gateway boot, settings save) must not clobber the active
+      // chat's runtime model/provider in the status bar. A profile switch
+      // (force=true) bypasses this guard because the whole backend changed.
+      if (!force && $activeSessionId.get()) {
         return
       }
 
