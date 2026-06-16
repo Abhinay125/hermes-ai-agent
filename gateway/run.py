@@ -1042,6 +1042,21 @@ def _home_thread_env_var(platform_name: str) -> str:
     return f"{_home_target_env_var(platform_name)}_THREAD_ID"
 
 
+def _should_prompt_home_channel(source) -> bool:
+    """Return True when a first-time chat should receive /sethome onboarding."""
+    platform = getattr(source, "platform", None)
+    if not platform or platform in {Platform.LOCAL, Platform.WEBHOOK}:
+        return False
+    try:
+        from gateway.platform_registry import platform_registry
+        entry = platform_registry.get(platform.value)
+        if entry and getattr(entry, "suppress_home_channel_prompt", False):
+            return False
+    except Exception:
+        pass
+    return not os.getenv(_home_target_env_var(platform.value))
+
+
 def _restart_notification_pending() -> bool:
     """Return True when a /restart completion marker is waiting to be delivered."""
     return (_hermes_home / ".restart_notify.json").exists()
@@ -8793,28 +8808,25 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 )
                 context_prompt += _intro_note
         
-        # One-time prompt if no home channel is set for this platform
-        # Skip for webhooks - they deliver directly to configured targets (github_comment, etc.)
-        if not history and source.platform and source.platform != Platform.LOCAL and source.platform != Platform.WEBHOOK:
+        # One-time prompt if no home channel is set for this platform.
+        if not history and _should_prompt_home_channel(source):
             platform_name = source.platform.value
-            env_key = _home_target_env_var(platform_name)
-            if not os.getenv(env_key):
-                # Slack dispatches all Hermes commands through a single
-                # parent slash command `/hermes`; bare `/sethome` is not
-                # registered and would fail with "app did not respond".
-                sethome_cmd = (
-                    "/hermes sethome"
-                    if source.platform == Platform.SLACK
-                    else "/sethome"
-                )
-                notice = (
-                    f"📬 No home channel is set for {platform_name.title()}. "
-                    f"A home channel is where Hermes delivers cron job results "
-                    f"and cross-platform messages.\n\n"
-                    f"Type {sethome_cmd} to make this chat your home channel, "
-                    f"or ignore to skip."
-                )
-                await self._deliver_platform_notice(source, notice)
+            # Slack dispatches all Hermes commands through a single parent
+            # slash command `/hermes`; bare `/sethome` is not registered and
+            # would fail with "app did not respond".
+            sethome_cmd = (
+                "/hermes sethome"
+                if source.platform == Platform.SLACK
+                else "/sethome"
+            )
+            notice = (
+                f"📬 No home channel is set for {platform_name.title()}. "
+                f"A home channel is where Hermes delivers cron job results "
+                f"and cross-platform messages.\n\n"
+                f"Type {sethome_cmd} to make this chat your home channel, "
+                f"or ignore to skip."
+            )
+            await self._deliver_platform_notice(source, notice)
         
         # -----------------------------------------------------------------
         # Voice channel awareness — inject current voice channel state
@@ -16301,6 +16313,41 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
     logger.info("Cron ticker stopped")
 
 
+def _start_gateway_mcp_discovery_thread() -> Optional[threading.Thread]:
+    """Start MCP discovery without blocking platform adapter startup."""
+    if os.getenv("HERMES_GATEWAY_SKIP_STARTUP_MCP_DISCOVERY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        logger.info(
+            "Skipping startup MCP discovery "
+            "(HERMES_GATEWAY_SKIP_STARTUP_MCP_DISCOVERY=1)"
+        )
+        return None
+
+    def _discover() -> None:
+        try:
+            from tools.mcp_tool import discover_mcp_tools
+
+            discovered = discover_mcp_tools()
+            logger.info(
+                "Startup MCP discovery completed in background (%d tool(s))",
+                len(discovered or []),
+            )
+        except Exception as e:
+            logger.debug("MCP tool discovery failed: %s", e)
+
+    thread = threading.Thread(
+        target=_discover,
+        daemon=True,
+        name="gateway-mcp-discovery",
+    )
+    thread.start()
+    return thread
+
+
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False, verbosity: Optional[int] = 0) -> bool:
     """
     Start the gateway and run until interrupted.
@@ -16672,18 +16719,7 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 
     _ensure_windows_gateway_venv_imports()
 
-    # MCP tool discovery — run in an executor so the asyncio event loop
-    # stays responsive even when a configured MCP server is slow or
-    # unreachable.  discover_mcp_tools() uses a blocking 120s wait
-    # internally; calling it from the loop thread would freeze platform
-    # heartbeats (Discord shard, Telegram polling) until it returned.
-    # See #16856.
-    try:
-        from tools.mcp_tool import discover_mcp_tools
-        _loop = asyncio.get_running_loop()
-        await _loop.run_in_executor(None, discover_mcp_tools)
-    except Exception as e:
-        logger.debug("MCP tool discovery failed: %s", e)
+    _start_gateway_mcp_discovery_thread()
 
     # Start the gateway
     success = await runner.start()
