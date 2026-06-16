@@ -1,16 +1,19 @@
-"""Tests for GH-25255: Anthropic OAuth mcp_ prefix stripping.
+"""Tests for Anthropic OAuth tool-name encoding (Claude Code ``mcp__`` convention).
 
-When strip_tool_prefix=True (Anthropic OAuth path), the transport must only
-strip the ``mcp_`` prefix from OAuth-injected tools, NOT from Hermes-native
-MCP server tools that are registered under their full ``mcp_<server>_<tool>``
-name in the tool registry.
+On the OAuth path Hermes encodes every local tool name to Claude Code's
+``mcp__`` convention with single underscores doubled (``read_file`` ->
+``mcp__read__file``), so no isolated single-underscore ``mcp_`` substring
+survives. Single-underscore ``mcp_*`` names look like third-party harness
+traffic to Anthropic's OAuth proxy and route an otherwise-valid subscription
+request to the extra-usage billing lane. The transport reverses the encoding
+on response (``mcp__read__file`` -> ``read_file``), so the round-trip is
+registry-independent and lossless — native MCP-server tools registered as
+``mcp_<server>_<tool>`` round-trip correctly without a registry lookup.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
-
 
 
 # ---------------------------------------------------------------------------
@@ -37,156 +40,83 @@ def _make_response(*blocks, stop_reason="end_turn"):
     )
 
 
-class _FakeRegistry:
-    """Minimal fake tool registry for testing prefix stripping logic."""
-
-    def __init__(self, registered_names: set[str]):
-        self._names = registered_names
-
-    def get_entry(self, name: str):
-        if name in self._names:
-            return SimpleNamespace(name=name)  # truthy = tool exists
-        return None
-
-
 # ---------------------------------------------------------------------------
-# Tests
+# Incoming: transport decode (normalize_response)
 # ---------------------------------------------------------------------------
 
-class TestAnthropicMcpPrefixStrip:
-    """Verify that strip_tool_prefix only strips OAuth-injected prefixes."""
+class TestAnthropicOAuthIncomingDecode:
+    """The transport reverses the mcp__ encoding on response, deterministically
+    and without consulting the tool registry."""
 
     def _get_transport(self):
         from agent.transports.anthropic import AnthropicTransport
         return AnthropicTransport()
 
-    def test_strips_prefix_for_oauth_injected_tool(self):
-        """OAuth tools: mcp_read_file -> read_file (stripped).
-
-        The tool was registered as 'read_file' in the registry.
-        Anthropic sees 'mcp_read_file' because Hermes adds the prefix.
-        On response, we must strip it back to 'read_file'.
-        """
+    def test_decodes_encoded_bare_tool(self):
+        """``mcp__read__file`` -> ``read_file``."""
         transport = self._get_transport()
-        block = _make_tool_use_block("mcp_read_file")
-        response = _make_response(block)
-
-        registry = _FakeRegistry({"read_file", "terminal", "web_search"})
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=True)
-
+        response = _make_response(_make_tool_use_block("mcp__read__file"))
+        result = transport.normalize_response(response, strip_tool_prefix=True)
         assert len(result.tool_calls) == 1
         assert result.tool_calls[0].name == "read_file"
 
-    def test_preserves_native_mcp_server_tool_name(self):
-        """Native MCP tools: mcp_composio_SEARCH -> mcp_composio_SEARCH (kept).
-
-        The tool is registered with the full mcp_ prefix in the registry.
-        Stripping would break registry lookup.
-        """
+    def test_decodes_double_encoded_native_mcp_tool(self):
+        """A native ``mcp_<server>_<tool>`` is outgoing-encoded to
+        ``mcp__mcp__...`` and decodes back to its exact registry name."""
         transport = self._get_transport()
-        block = _make_tool_use_block("mcp_composio_COMPOSIO_SEARCH_TOOLS")
-        response = _make_response(block)
-
-        registry = _FakeRegistry({
-            "mcp_composio_COMPOSIO_SEARCH_TOOLS",
-            "mcp_composio_COMPOSIO_GET_TOOL_SCHEMAS",
-            "read_file",
-        })
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=True)
-
+        response = _make_response(
+            _make_tool_use_block("mcp__mcp__composio__COMPOSIO__SEARCH__TOOLS")
+        )
+        result = transport.normalize_response(response, strip_tool_prefix=True)
         assert len(result.tool_calls) == 1
         assert result.tool_calls[0].name == "mcp_composio_COMPOSIO_SEARCH_TOOLS"
+
+    def test_legacy_single_prefix_still_stripped(self):
+        """Legacy single-underscore ``mcp_`` names (pre-encoding) still strip
+        exactly one prefix, registry-independent."""
+        transport = self._get_transport()
+        response = _make_response(_make_tool_use_block("mcp_unknown_tool"))
+        result = transport.normalize_response(response, strip_tool_prefix=True)
+        assert len(result.tool_calls) == 1
+        assert result.tool_calls[0].name == "unknown_tool"
 
     def test_no_strip_when_flag_false(self):
         """When strip_tool_prefix=False, names are never modified."""
         transport = self._get_transport()
-        block = _make_tool_use_block("mcp_read_file")
-        response = _make_response(block)
-
-        registry = _FakeRegistry({"read_file"})
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=False)
-
+        response = _make_response(_make_tool_use_block("mcp__read__file"))
+        result = transport.normalize_response(response, strip_tool_prefix=False)
         assert len(result.tool_calls) == 1
-        assert result.tool_calls[0].name == "mcp_read_file"
+        assert result.tool_calls[0].name == "mcp__read__file"
 
     def test_no_strip_when_not_mcp_prefixed(self):
-        """Non-mcp_ names are untouched regardless of strip flag."""
+        """Non-mcp names are untouched regardless of strip flag."""
         transport = self._get_transport()
-        block = _make_tool_use_block("web_search")
-        response = _make_response(block)
-
-        registry = _FakeRegistry({"web_search"})
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=True)
-
+        response = _make_response(_make_tool_use_block("web_search"))
+        result = transport.normalize_response(response, strip_tool_prefix=True)
         assert len(result.tool_calls) == 1
         assert result.tool_calls[0].name == "web_search"
 
-    def test_preserves_name_when_neither_in_registry(self):
-        """When neither stripped nor full name is in registry, keep full name.
-
-        Safety fallback: if we can't determine the type, prefer the full name
-        since it's what the LLM was told about.
-        """
+    def test_mixed_encoded_tools_same_response(self):
+        """Multiple encoded tools in one response each decode correctly."""
         transport = self._get_transport()
-        block = _make_tool_use_block("mcp_unknown_tool")
-        response = _make_response(block)
-
-        registry = _FakeRegistry({"read_file"})  # neither name registered
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=True)
-
-        assert len(result.tool_calls) == 1
-        assert result.tool_calls[0].name == "mcp_unknown_tool"
-
-    def test_mixed_tools_same_response(self):
-        """Both OAuth and native MCP tools in the same response."""
-        transport = self._get_transport()
-        block1 = _make_tool_use_block("mcp_read_file", block_id="tc_1")
-        block2 = _make_tool_use_block("mcp_composio_SEARCH", block_id="tc_2")
-        block3 = _make_tool_use_block("mcp_composio_SEARCH", block_id="tc_3")  # also registered natively
-        response = _make_response(block1, block2, block3)
-
-        registry = _FakeRegistry({
-            "read_file",  # OAuth-injected
-            "mcp_composio_SEARCH",  # native MCP
-        })
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=True)
-
-        assert len(result.tool_calls) == 3
-        # OAuth tool: stripped
-        assert result.tool_calls[0].name == "read_file"
-        # Native MCP: preserved (both stripped and full are registered, full wins)
-        assert result.tool_calls[1].name == "mcp_composio_SEARCH"
-        assert result.tool_calls[2].name == "mcp_composio_SEARCH"
-
-    def test_both_stripped_and_full_registered_prefers_full(self):
-        """Edge case: both 'foo' and 'mcp_foo' exist in registry.
-
-        Keep 'mcp_foo' (the original name) since it's what the LLM requested.
-        """
-        transport = self._get_transport()
-        block = _make_tool_use_block("mcp_foo")
-        response = _make_response(block)
-
-        registry = _FakeRegistry({"foo", "mcp_foo"})
-        with patch("tools.registry.registry", registry):
-            result = transport.normalize_response(response, strip_tool_prefix=True)
-
-        assert len(result.tool_calls) == 1
-        # Both exist — the condition `get_entry(stripped) and not get_entry(name)`
-        # is False because get_entry(name) IS truthy, so we keep the full name.
-        assert result.tool_calls[0].name == "mcp_foo"
+        response = _make_response(
+            _make_tool_use_block("mcp__read__file", block_id="tc_1"),
+            _make_tool_use_block("mcp__mcp__composio__SEARCH", block_id="tc_2"),
+            _make_tool_use_block("mcp__terminal", block_id="tc_3"),
+        )
+        result = transport.normalize_response(response, strip_tool_prefix=True)
+        names = [tc.name for tc in result.tool_calls]
+        assert names == ["read_file", "mcp_composio_SEARCH", "terminal"]
 
 
-class TestAnthropicOAuthOutgoingPrefix:
-    """Verify the outgoing-side companion fix: build_anthropic_kwargs must not
-    double-prefix tool names that already start with ``mcp_`` (native MCP server
-    tools registered as ``mcp_<server>_<tool>``). GH-25255."""
+# ---------------------------------------------------------------------------
+# Outgoing: build_anthropic_kwargs encode
+# ---------------------------------------------------------------------------
+
+class TestAnthropicOAuthOutgoingEncode:
+    """build_anthropic_kwargs encodes tool names to the ``mcp__`` convention on
+    the OAuth path, doubling underscores so no single-underscore ``mcp_``
+    trigger survives. Non-OAuth paths are untouched."""
 
     def _build(self, tools, is_oauth=True):
         from agent.anthropic_adapter import build_anthropic_kwargs
@@ -199,17 +129,18 @@ class TestAnthropicOAuthOutgoingPrefix:
             is_oauth=is_oauth,
         )
 
-    def test_oauth_adds_prefix_to_bare_tool_name(self):
-        """OAuth + bare name → prefix added (existing Claude Code convention)."""
+    def test_oauth_encodes_bare_tool_name(self):
+        """OAuth + bare name → mcp__ prefix, underscores doubled."""
         kwargs = self._build([{
             "type": "function",
             "function": {"name": "read_file", "description": "x", "parameters": {}},
         }])
         names = [t["name"] for t in kwargs["tools"]]
-        assert names == ["mcp_read_file"]
+        assert names == ["mcp__read__file"]
 
-    def test_oauth_does_not_double_prefix_native_mcp_tool(self):
-        """OAuth + already-prefixed native MCP name → left alone."""
+    def test_oauth_fully_encodes_native_mcp_tool(self):
+        """OAuth + native mcp_ name → fully re-encoded so no single-underscore
+        ``mcp_`` substring remains (single-underscore names route to extra-usage)."""
         kwargs = self._build([{
             "type": "function",
             "function": {
@@ -219,12 +150,10 @@ class TestAnthropicOAuthOutgoingPrefix:
             },
         }])
         names = [t["name"] for t in kwargs["tools"]]
-        # Must NOT become "mcp_mcp_composio_..." — that breaks the round-trip
-        # because normalize_response only strips ONE mcp_ prefix.
-        assert names == ["mcp_composio_COMPOSIO_SEARCH_TOOLS"]
+        assert names == ["mcp__mcp__composio__COMPOSIO__SEARCH__TOOLS"]
 
     def test_oauth_mixed_native_and_bare_tools(self):
-        """Mixed: native MCP preserved, bare names prefixed."""
+        """Mixed: every name encoded to the mcp__ double-underscore convention."""
         kwargs = self._build([
             {"type": "function", "function": {"name": "read_file",
                                                "description": "x", "parameters": {}}},
@@ -234,7 +163,7 @@ class TestAnthropicOAuthOutgoingPrefix:
                                                "description": "z", "parameters": {}}},
         ])
         names = sorted(t["name"] for t in kwargs["tools"])
-        assert names == ["mcp_composio_SEARCH", "mcp_read_file", "mcp_terminal"]
+        assert names == ["mcp__mcp__composio__SEARCH", "mcp__read__file", "mcp__terminal"]
 
     def test_non_oauth_path_untouched(self):
         """Non-OAuth requests never get the prefix — schemas pass through as-is."""
@@ -246,3 +175,44 @@ class TestAnthropicOAuthOutgoingPrefix:
         ], is_oauth=False)
         names = sorted(t["name"] for t in kwargs["tools"])
         assert names == ["mcp_composio_SEARCH", "read_file"]
+
+
+# ---------------------------------------------------------------------------
+# Round-trip: encode(out) then decode(in) is the identity
+# ---------------------------------------------------------------------------
+
+class TestAnthropicOAuthRoundTrip:
+    """The encode (outgoing) and decode (incoming) sides compose to the
+    identity for every tool name — registry-free and lossless."""
+
+    def _get_transport(self):
+        from agent.transports.anthropic import AnthropicTransport
+        return AnthropicTransport()
+
+    def test_encode_decode_round_trip(self):
+        from agent.anthropic_adapter import _encode_oauth_tool_name
+        transport = self._get_transport()
+        for original in [
+            "read_file",
+            "terminal",
+            "web_search",
+            "mcp_composio_COMPOSIO_SEARCH_TOOLS",
+            "mcp_composio_SEARCH",
+            "skill_manage",
+        ]:
+            encoded = _encode_oauth_tool_name(original)
+            # Anti-detection invariant: every encoded name uses the mcp__
+            # double-underscore convention (no isolated single-underscore mcp_).
+            assert encoded.startswith("mcp__")
+            response = _make_response(_make_tool_use_block(encoded))
+            result = transport.normalize_response(response, strip_tool_prefix=True)
+            assert result.tool_calls[0].name == original, (
+                f"round-trip failed: {original!r} -> {encoded!r} -> "
+                f"{result.tool_calls[0].name!r}"
+            )
+
+    def test_encode_is_idempotent(self):
+        """Encoding an already-encoded name is a no-op (no triple-prefix)."""
+        from agent.anthropic_adapter import _encode_oauth_tool_name
+        once = _encode_oauth_tool_name("read_file")
+        assert _encode_oauth_tool_name(once) == once
