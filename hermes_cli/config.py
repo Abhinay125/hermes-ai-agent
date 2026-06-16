@@ -1427,6 +1427,7 @@ DEFAULT_CONFIG = {
         # dashboard. Set false to suppress the hint.
         "tui_agents_nudge": True,
         "bell_on_complete": False,
+        "copy_on_select": True,  # macOS TUI: auto-copy text selection to clipboard
         "show_reasoning": False,
         # Background self-improvement review notifications surfaced in chat.
         #   "off"     — no chat notification (the review still runs and writes)
