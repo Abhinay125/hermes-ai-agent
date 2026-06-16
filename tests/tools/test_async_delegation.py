@@ -111,6 +111,38 @@ def test_completion_event_lands_on_shared_queue_with_session_key():
     assert evt["delegation_id"] == res["delegation_id"]
 
 
+def test_completion_event_preserves_workflow_observability_context():
+    def runner():
+        return {"status": "completed", "summary": "done"}
+
+    res = ad.dispatch_async_delegation(
+        goal="verify backlog",
+        context=None,
+        toolsets=["terminal"],
+        role="leaf",
+        model="test-model",
+        session_key="",
+        runner=runner,
+        max_async_children=3,
+        observability_context={
+            "workflow_id": "wf_demo",
+            "workflow_node_id": "verify",
+            "workflow_phase_id": "verify",
+            "workflow_phase_title": "Verify",
+            "workflow_task_title": "Verifier backlog",
+        },
+    )
+    assert res["status"] == "dispatched"
+
+    evt = _drain_one()
+    assert evt is not None
+    assert evt["delegation_id"] == res["delegation_id"]
+    assert evt["workflow_id"] == "wf_demo"
+    assert evt["workflow_node_id"] == "verify"
+    assert evt["workflow_phase_title"] == "Verify"
+    assert evt["workflow_task_title"] == "Verifier backlog"
+
+
 def test_rich_reinjection_block_is_self_contained():
     def runner():
         return {"status": "completed", "summary": "The answer is 42.",
@@ -204,6 +236,57 @@ def test_interrupt_all_signals_running_children():
     evt = _drain_one()
     assert evt is not None
     assert evt["status"] == "interrupted"
+
+
+def test_interrupt_delegation_signals_only_requested_child():
+    first = threading.Event()
+    second = threading.Event()
+    interrupted = []
+
+    def first_runner():
+        first.wait(timeout=5)
+        return {"status": "interrupted", "summary": None, "error": "cancelled"}
+
+    def second_runner():
+        second.wait(timeout=5)
+        return {"status": "completed", "summary": "ok"}
+
+    first_res = ad.dispatch_async_delegation(
+        goal="first",
+        context=None,
+        toolsets=None,
+        role="leaf",
+        model="m",
+        session_key="",
+        runner=first_runner,
+        interrupt_fn=lambda: (interrupted.append("first"), first.set()),
+        max_async_children=3,
+    )
+    second_res = ad.dispatch_async_delegation(
+        goal="second",
+        context=None,
+        toolsets=None,
+        role="leaf",
+        model="m",
+        session_key="",
+        runner=second_runner,
+        interrupt_fn=lambda: (interrupted.append("second"), second.set()),
+        max_async_children=3,
+    )
+
+    assert ad.interrupt_delegation(first_res["delegation_id"], reason="test") is True
+    assert interrupted == ["first"]
+    second.set()
+
+    events = []
+    deadline = time.monotonic() + 5
+    while len(events) < 2 and time.monotonic() < deadline:
+        evt = _drain_one(timeout=0.2)
+        if evt is not None:
+            events.append(evt)
+    by_id = {evt["delegation_id"]: evt for evt in events}
+    assert by_id[first_res["delegation_id"]]["status"] == "interrupted"
+    assert by_id[second_res["delegation_id"]]["status"] == "completed"
 
 
 def test_completed_records_pruned_to_cap():
@@ -469,5 +552,3 @@ def test_gateway_cli_origin_event_left_unrouted():
     evt = _make_async_evt(session_key="")
     runner._enrich_async_delegation_routing(evt)
     assert "platform" not in evt
-
-
